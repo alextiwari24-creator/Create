@@ -1,0 +1,6 @@
+{
+  "name": "DomainCraft",
+  "description": "AI website builder with free unlimited custom domains, instant .com, .org, and .ai extensions, and multimodal file, photo, and video uploads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
