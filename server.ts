@@ -469,8 +469,33 @@ async function publishSiteToGitHub(
     });
   }
 
-  // Rewrite /uploads/ paths to ./uploads/ so static hosting on GitHub Pages works
-  const portableHtml = site.html.replace(/\/uploads\//g, './uploads/');
+  // Rewrite /uploads/ paths to ./uploads/ and point /s/<domain>/api/* to APP_URL when hosted on GitHub Pages
+  let portableHtml = site.html.replace(/\/uploads\//g, './uploads/');
+  const rawAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (rawAppUrl) {
+    const escapedDomain = site.fullDomain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    portableHtml = portableHtml.replace(
+      new RegExp(`(['"\`])\\/s\\/${escapedDomain}\\/(api\\/|manifest\\.webmanifest)`, 'g'),
+      `$1${rawAppUrl}/s/${site.fullDomain}/$2`
+    );
+  }
+
+  // Ensure .nojekyll exists so GitHub Pages serves static HTML verbatim without Jekyll stripping {{...}}
+  const checkNoJekyll = await fetch(
+    `https://api.github.com/repos/${owner}/${repoName}/contents/.nojekyll?ref=${encodeURIComponent(defaultBranch)}`,
+    { headers }
+  );
+  if (checkNoJekyll.status === 404) {
+    await fetch(`https://api.github.com/repos/${owner}/${repoName}/contents/.nojekyll`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        message: 'Disable Jekyll on GitHub Pages',
+        content: '',
+        branch: defaultBranch,
+      }),
+    });
+  }
 
   let indexSha: string | undefined;
   const checkIndex = await fetch(
@@ -632,6 +657,18 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+
+  // Allow GitHub Pages & external static exports of generated sites to call their managed backend APIs
+  app.use(['/s/:fullDomain/api', '/s/:fullDomain/manifest.webmanifest'], (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Health check
   app.get('/api/health', (_req, res) => {

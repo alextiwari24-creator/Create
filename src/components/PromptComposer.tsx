@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Check,
   ShieldCheck,
+  ClipboardPaste,
 } from 'lucide-react';
 import type {
   GeminiIdeaSuggestion,
@@ -81,11 +82,18 @@ export function PromptComposer({
   const [undoPrompt, setUndoPrompt] = useState<string | null>(null);
   const [geminiIdeas, setGeminiIdeas] = useState<GeminiIdeaSuggestion[]>([]);
 
+  const [pastePanelOpen, setPastePanelOpen] = useState(false);
+  const [pasteFilename, setPasteFilename] = useState('pasted-file.txt');
+  const [pasteContent, setPasteContent] = useState('');
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const [isReadingClipboard, setIsReadingClipboard] = useState(false);
+
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const geminiContainerRef = useRef<HTMLDivElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pasteTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
@@ -127,6 +135,158 @@ export function PromptComposer({
     if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
       await onAddAttachments(event.dataTransfer.files);
     }
+  };
+
+  const extractFilesFromClipboardData = (data: DataTransfer | null): File[] => {
+    if (!data) return [];
+    const collected: File[] = [];
+    if (data.files && data.files.length > 0) {
+      for (const file of Array.from(data.files)) {
+        collected.push(file);
+      }
+    } else if (data.items && data.items.length > 0) {
+      for (const item of Array.from(data.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) collected.push(f);
+        }
+      }
+    }
+    return collected;
+  };
+
+  const handleTextareaPaste = async (
+    event: React.ClipboardEvent<HTMLTextAreaElement>
+  ) => {
+    const pastedFiles = extractFilesFromClipboardData(event.clipboardData);
+    if (pastedFiles.length > 0) {
+      event.preventDefault();
+      await onAddAttachments(pastedFiles);
+    }
+  };
+
+  const handlePasteZonePaste = async (
+    event: React.ClipboardEvent<HTMLTextAreaElement>
+  ) => {
+    const pastedFiles = extractFilesFromClipboardData(event.clipboardData);
+    if (pastedFiles.length > 0) {
+      event.preventDefault();
+      setPasteError(null);
+      await onAddAttachments(pastedFiles);
+      setPastePanelOpen(false);
+    }
+  };
+
+  const inferFilenameFromContent = (text: string): string => {
+    const trimmed = text.trim();
+    if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+      return 'pasted-page.html';
+    }
+    if (trimmed.startsWith('<svg')) {
+      return 'pasted-graphic.svg';
+    }
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+      try {
+        JSON.parse(trimmed);
+        return 'pasted-data.json';
+      } catch {
+        // Not valid JSON
+      }
+    }
+    if (/^#\s+/m.test(trimmed)) {
+      return 'pasted-notes.md';
+    }
+    return 'pasted-file.txt';
+  };
+
+  const handleOpenPasteOption = async () => {
+    setMenuOpen(false);
+    setPasteError(null);
+
+    if (navigator.clipboard && 'read' in navigator.clipboard) {
+      setIsReadingClipboard(true);
+      try {
+        const items = await navigator.clipboard.read();
+        const filesToUpload: File[] = [];
+        let foundText = '';
+
+        for (const item of items) {
+          const fileMime = item.types.find(
+            (t) =>
+              t.startsWith('image/') ||
+              t.startsWith('video/') ||
+              t === 'application/pdf'
+          );
+          if (fileMime) {
+            const blob = await item.getType(fileMime);
+            const ext = fileMime.split('/')[1]?.split(';')[0] || 'bin';
+            const cleanExt = ext === 'jpeg' ? 'jpg' : ext;
+            filesToUpload.push(
+              new File([blob], `pasted-${Date.now()}.${cleanExt}`, {
+                type: fileMime,
+              })
+            );
+          } else if (!foundText && item.types.includes('text/plain')) {
+            const textBlob = await item.getType('text/plain');
+            foundText = await textBlob.text();
+          }
+        }
+
+        if (filesToUpload.length > 0) {
+          await onAddAttachments(filesToUpload);
+          setIsReadingClipboard(false);
+          return;
+        }
+
+        if (foundText.trim()) {
+          setPasteContent(foundText);
+          setPasteFilename(inferFilenameFromContent(foundText));
+        }
+      } catch {
+        // Clipboard read permission denied or unsupported in iframe; open inline paste zone cleanly
+      } finally {
+        setIsReadingClipboard(false);
+      }
+    }
+
+    setPastePanelOpen(true);
+    setTimeout(() => {
+      pasteTextareaRef.current?.focus();
+    }, 30);
+  };
+
+  const handleAttachPastedTextFile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pasteContent.trim()) {
+      setPasteError('Paste a file (Ctrl+V) or paste file text first.');
+      return;
+    }
+    const cleanName =
+      pasteFilename
+        .trim()
+        .replace(/[^a-zA-Z0-9._-]/g, '_') || 'pasted-file.txt';
+    const ext = cleanName.split('.').pop()?.toLowerCase() || 'txt';
+    const mimeMap: Record<string, string> = {
+      txt: 'text/plain',
+      md: 'text/markdown',
+      csv: 'text/csv',
+      json: 'application/json',
+      html: 'text/html',
+      htm: 'text/html',
+      css: 'text/css',
+      js: 'application/javascript',
+      svg: 'image/svg+xml',
+      xml: 'application/xml',
+    };
+    const mimeType = mimeMap[ext] || 'text/plain';
+    const file = new File([pasteContent], cleanName, { type: mimeType });
+    setPasteError(null);
+    await onAddAttachments([file]);
+    setPasteContent('');
+    setPastePanelOpen(false);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -382,16 +542,81 @@ export function PromptComposer({
         </div>
       )}
 
+      {/* Inline Paste File Panel */}
+      {pastePanelOpen && (
+        <form
+          onSubmit={handleAttachPastedTextFile}
+          className="mx-3 mt-3 rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-900 flex items-center gap-1.5">
+              <ClipboardPaste className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+              <span>Paste File, Photo, or File Content</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPastePanelOpen(false);
+                setPasteError(null);
+              }}
+              aria-label="Close paste file panel"
+              className="text-slate-400 hover:text-slate-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <textarea
+            ref={pasteTextareaRef}
+            value={pasteContent}
+            onChange={(e) => {
+              const next = e.target.value;
+              setPasteContent(next);
+              if (next.trim() && pasteFilename === 'pasted-file.txt') {
+                setPasteFilename(inferFilenameFromContent(next));
+              }
+            }}
+            onPaste={handlePasteZonePaste}
+            rows={3}
+            placeholder="Press Ctrl+V (or Cmd+V) to paste a copied file/image, or paste text, CSV, JSON, HTML, or Markdown..."
+            className="w-full resize-none rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <input
+              type="text"
+              value={pasteFilename}
+              onChange={(e) => setPasteFilename(e.target.value)}
+              aria-label="Pasted filename"
+              placeholder="filename.txt"
+              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+            />
+            <button
+              type="submit"
+              disabled={isUploading || !pasteContent.trim()}
+              className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-500 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Attach File
+            </button>
+          </div>
+
+          {pasteError && (
+            <p className="text-[11px] text-red-600">{pasteError}</p>
+          )}
+        </form>
+      )}
+
       {/* Textarea */}
       <textarea
         value={prompt}
         onChange={(e) => onPromptChange(e.target.value)}
         onKeyDown={handleKeyDown}
+        onPaste={handleTextareaPaste}
         rows={4}
         placeholder={
           hasExistingSite
-            ? `Describe edits for ${fullDomain}, use + for media, or click Gemini AI to enhance...`
-            : `Describe your website for ${fullDomain}, use + for media, or click Gemini AI for ideas...`
+            ? `Describe edits for ${fullDomain}, paste or use + for files & media...`
+            : `Describe your website for ${fullDomain}, paste (Ctrl+V) or use + to attach files & media...`
         }
         className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none leading-relaxed"
       />
@@ -482,6 +707,32 @@ export function PromptComposer({
                     </div>
                     <div className="text-xs text-slate-500">
                       PDF, MD, CSV, JSON, TXT
+                    </div>
+                  </div>
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isReadingClipboard}
+                  onClick={handleOpenPasteOption}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                    {isReadingClipboard ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ClipboardPaste className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-sm font-medium text-slate-900">
+                      Paste File
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Ctrl+V file, photo, or text
                     </div>
                   </div>
                 </button>

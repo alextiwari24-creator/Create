@@ -19,6 +19,19 @@
   <body class="bg-[#FAFAFA] text-[#111827] antialiased selection:bg-blue-600/15 selection:text-blue-900">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      window.addEventListener('load', function () {
+        var root = document.getElementById('root');
+        var rawEntry = document.querySelector('script[src="/src/main.tsx"]');
+        if (root && root.childElementCount === 0 && rawEntry && location.hostname.endsWith('.github.io')) {
+          root.innerHTML =
+            '<div style="max-width:520px;margin:64px auto;padding:28px;background:#fff;border:1px solid #e5e7eb;border-radius:12px;font-family:system-ui,-apple-system,sans-serif;">' +
+            '<h1 style="font-size:18px;font-weight:600;margin:0 0 8px;">GitHub Pages needs the built dist/ bundle</h1>' +
+            '<p style="font-size:14px;color:#4b5563;line-height:1.6;margin:0;">In your GitHub repository, open <strong>Settings → Pages</strong> and set <strong>Source</strong> to <strong>GitHub Actions</strong> so the included build workflow compiles and deploys the app.</p>' +
+            '</div>';
+        }
+      });
+    </script>
   </body>
 </html>
 
