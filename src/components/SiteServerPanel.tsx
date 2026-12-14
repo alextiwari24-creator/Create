@@ -11,6 +11,7 @@ import {
   Server,
 } from 'lucide-react';
 import type { DomainSite, SiteServerState } from '../types';
+import { safeReadJson } from '../utils/http';
 
 interface SiteServerPanelProps {
   site: DomainSite;
@@ -28,7 +29,7 @@ export function SiteServerPanel({ site }: SiteServerPanelProps) {
     setError(null);
     try {
       const res = await fetch(`/api/domains/${encodeURIComponent(site.id)}/server`);
-      const data = (await res.json()) as SiteServerState & { error?: string };
+      const data = await safeReadJson<SiteServerState & { error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to load server state.');
       }

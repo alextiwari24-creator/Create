@@ -13,6 +13,7 @@ import {
   Package,
 } from 'lucide-react';
 import type { DomainSite, IntegrationsStatus } from '../types';
+import { safeReadJson } from '../utils/http';
 
 interface PublishSettingsModalProps {
   isOpen: boolean;
@@ -124,11 +125,11 @@ export function PublishSettingsModal({
       const res = await fetch(`/api/integrations/${provider}/auth-url`, {
         headers: authHeaders(),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         url?: string;
         error?: string;
         callbackUrl?: string;
-      };
+      }>(res);
       if (!res.ok || !data.url) {
         if (provider === 'github') setShowGithubTokenForm(true);
         if (provider === 'itchio') setShowItchioKeyForm(true);
@@ -164,10 +165,10 @@ export function PublishSettingsModal({
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ token: githubTokenInput.trim() }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         sessionToken?: string;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to connect GitHub.');
       }
@@ -199,10 +200,10 @@ export function PublishSettingsModal({
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ apiKey: itchioKeyInput.trim() }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         sessionToken?: string;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to connect itch.io.');
       }
@@ -257,10 +258,10 @@ export function PublishSettingsModal({
           profileUrl: uptodownProfileUrl.trim() || undefined,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         sessionToken?: string;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to connect Uptodown profile.');
       }
@@ -295,10 +296,10 @@ export function PublishSettingsModal({
           enablePages,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         domain?: DomainSite;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.domain) {
         throw new Error(data.error || 'GitHub publish failed.');
       }
@@ -326,7 +327,7 @@ export function PublishSettingsModal({
           gameId: selectedGameId ? Number(selectedGameId) : undefined,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         domain?: DomainSite;
         itchio?: {
           itchioUrl: string;
@@ -335,7 +336,7 @@ export function PublishSettingsModal({
           butlerTarget: string;
         };
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.domain || !data.itchio) {
         throw new Error(data.error || 'itch.io publish failed.');
       }
@@ -364,7 +365,7 @@ export function PublishSettingsModal({
           packageSlug: uptodownSlug,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         domain?: DomainSite;
         uptodown?: {
           consoleUrl: string;
@@ -373,7 +374,7 @@ export function PublishSettingsModal({
           packageSlug: string;
         };
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.domain || !data.uptodown) {
         throw new Error(data.error || 'Uptodown bundle preparation failed.');
       }
@@ -409,7 +410,7 @@ export function PublishSettingsModal({
           uptodownPackageSlug: uptodownSlug,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         domain?: DomainSite;
         itchio?: {
           itchioUrl: string;
@@ -424,7 +425,7 @@ export function PublishSettingsModal({
           packageSlug: string;
         };
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.domain) {
         throw new Error(data.error || 'Failed to publish to connected platforms.');
       }

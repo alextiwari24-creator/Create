@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Monitor,
   Smartphone,
@@ -12,15 +12,20 @@ import {
   ArrowRight,
   Loader2,
   Server,
+  RotateCw,
 } from 'lucide-react';
 import type { DomainSite, StarterPreset } from '../types';
 import { STARTER_PRESETS } from '../data/starters';
 import { SiteServerPanel } from './SiteServerPanel';
+import { formatSubdomain } from '../utils/domain';
+import { buildPreviewSrcDoc } from '../utils/previewHtml';
 
 interface SitePreviewPaneProps {
   activeSite: DomainSite | null;
   previewDomain: string;
   isGenerating: boolean;
+  buildStage?: string;
+  buildStartedAt?: string | null;
   onSelectStarter: (preset: StarterPreset) => void;
 }
 
@@ -28,17 +33,40 @@ export function SitePreviewPane({
   activeSite,
   previewDomain,
   isGenerating,
+  buildStage,
+  buildStartedAt,
   onSelectStarter,
 }: SitePreviewPaneProps) {
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [viewMode, setViewMode] = useState<'preview' | 'code' | 'server'>('preview');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [previewKey, setPreviewKey] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!isGenerating) {
+      setElapsedMs(0);
+      return;
+    }
+    const parsedStart = buildStartedAt ? Date.parse(buildStartedAt) : NaN;
+    const start = Number.isFinite(parsedStart) ? parsedStart : Date.now();
+    setElapsedMs(Math.max(0, Date.now() - start));
+    const interval = setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - start));
+    }, 100);
+    return () => clearInterval(interval);
+  }, [isGenerating, buildStartedAt]);
 
   const displayDomain = activeSite ? activeSite.fullDomain : previewDomain;
   const livePath = activeSite
     ? `/s/${encodeURIComponent(activeSite.fullDomain)}`
     : null;
+
+  const previewHtml = useMemo(
+    () => (activeSite ? buildPreviewSrcDoc(activeSite.html) : ''),
+    [activeSite?.html]
+  );
 
   const handleCopyUrl = async () => {
     const fullUrl = livePath
@@ -127,6 +155,16 @@ export function SitePreviewPane({
                 </button>
               </div>
 
+              <button
+                type="button"
+                onClick={() => setPreviewKey((k) => k + 1)}
+                aria-label="Reload preview"
+                title="Reload app preview"
+                className="p-1.5 text-slate-500 hover:text-slate-950 bg-white border border-slate-200 hover:border-slate-300 rounded-lg transition-colors cursor-pointer"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+              </button>
+
               <div className="flex items-center p-0.5 bg-slate-100 rounded-lg">
                 <button
                   type="button"
@@ -202,8 +240,14 @@ export function SitePreviewPane({
             <h3 className="text-base font-semibold text-slate-950 font-display">
               Building {displayDomain}
             </h3>
-            <p className="text-sm text-slate-600 mt-1 max-w-sm">
-              Assembling responsive layout, typography, and your uploaded media assets.
+            <p className="text-sm text-slate-600 mt-1 max-w-sm tabular-nums">
+              {buildStage || 'Generating layout, interactive features, and media'}{' '}
+              <span className="font-mono text-slate-800">
+                ({(elapsedMs / 1000).toFixed(1)}s)
+              </span>
+            </p>
+            <p className="text-xs text-slate-500 mt-2 max-w-sm">
+              Running directly on the app server — safe to lock screen, close this tab, or shut down your device.
             </p>
           </div>
         )}
@@ -219,8 +263,9 @@ export function SitePreviewPane({
                 }`}
               >
                 <iframe
+                  key={`${activeSite.id}-${previewKey}`}
                   title={`${activeSite.fullDomain} live preview`}
-                  srcDoc={activeSite.html}
+                  srcDoc={previewHtml}
                   sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
                   className="w-full h-full border-0 bg-white"
                 />
@@ -266,11 +311,11 @@ export function SitePreviewPane({
                   Describe any site, claim a free domain, and attach your media.
                 </h2>
                 <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-                  Type a custom domain on the left, choose an extension like{' '}
-                  <span className="font-mono text-slate-900">.com</span>,{' '}
+                  Enter your site name on the left to claim a free subdomain like{' '}
+                  <span className="font-mono text-slate-900">sitename.aistudio.com</span>,{' '}
                   <span className="font-mono text-slate-900">.org</span>, or{' '}
-                  <span className="font-mono text-slate-900">.ai</span>, and use the{' '}
-                  <span className="font-medium text-slate-900">+</span> button in the prompt box to upload photos, videos, or documents.
+                  <span className="font-mono text-slate-900">.ai</span>, and use{' '}
+                  <span className="font-medium text-slate-900">+</span> to upload photos, videos, or documents.
                 </p>
               </div>
 
@@ -293,8 +338,7 @@ export function SitePreviewPane({
                     <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                       <div>
                         <div className="text-xs text-slate-500 font-mono">
-                          {preset.domainName}
-                          {preset.tld} · {preset.category}
+                          {formatSubdomain(preset.domainName, preset.tld)} · {preset.category}
                         </div>
                         <h3 className="text-sm font-semibold text-slate-950 mt-1">
                           {preset.title}

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { DomainSite } from '../types';
 import { TLD_OPTIONS } from '../data/starters';
+import { DOMAIN_ROOT_LABEL, formatSubdomain } from '../utils/domain';
 
 interface DomainsManagerProps {
   domains: DomainSite[];
@@ -92,7 +93,7 @@ export function DomainsManager({
               Custom Domains
             </h1>
             <p className="text-sm text-slate-600 mt-1">
-              Unlimited free domains across .com, .org, .ai, and custom extensions.
+              Unlimited free subdomains across .aistudio.com, .aistudio.org, .aistudio.ai, and custom extensions.
             </p>
           </div>
 
@@ -155,7 +156,7 @@ export function DomainsManager({
               No custom domains created yet
             </h2>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              Generate your first AI website with any .com, .org, or .ai domain and your own photos, videos, or files.
+              Generate your first AI website with any sitename.aistudio.com, .org, or .ai subdomain and your own photos, videos, or files.
             </p>
             <div className="pt-2">
               <button
@@ -178,16 +179,7 @@ export function DomainsManager({
             {filtered.map((site) => {
               const isEditing = editingId === site.id;
               const isDeleting = confirmDeleteId === site.id;
-              const candidateName =
-                editName
-                  .toLowerCase()
-                  .replace(/[^a-z0-9-]/g, '-')
-                  .replace(/-+/g, '-')
-                  .replace(/^-|-$/g, '') || 'mysite';
-              const candidateTld = editTld.startsWith('.')
-                ? editTld
-                : `.${editTld}`;
-              const candidateFullDomain = `${candidateName}${candidateTld}`;
+              const candidateFullDomain = formatSubdomain(editName, editTld);
               const editConflict = isEditing
                 ? domains.some(
                     (d) =>
@@ -223,8 +215,11 @@ export function DomainsManager({
                                     .replace(/[^a-z0-9-]/g, '')
                                 )
                               }
-                              className="px-2.5 py-1.5 text-sm font-mono text-slate-950 focus:outline-none w-44"
+                              className="px-2.5 py-1.5 text-sm font-mono text-slate-950 focus:outline-none w-36"
                             />
+                            <span className="px-2 py-1.5 text-sm font-mono bg-slate-50 border-l border-slate-200 text-slate-500 select-none">
+                              .{DOMAIN_ROOT_LABEL}
+                            </span>
                             <select
                               value={
                                 TLD_OPTIONS.includes(

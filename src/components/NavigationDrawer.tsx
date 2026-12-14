@@ -7,8 +7,10 @@ import {
   Search,
   Layers,
   Pencil,
+  LogOut,
 } from 'lucide-react';
 import type { DomainSite } from '../types';
+import { useAuth } from '../contexts/AuthContext';
 
 interface NavigationDrawerProps {
   isOpen: boolean;
@@ -30,6 +32,7 @@ export function NavigationDrawer({
   onOpenAllDomains,
 }: NavigationDrawerProps) {
   const [query, setQuery] = useState('');
+  const { user, authReady, isSigningIn, signInWithGoogle, signOutUser } = useAuth();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -90,7 +93,7 @@ export function NavigationDrawer({
             className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>New Website</span>
+            <span>New App</span>
           </button>
 
           <button
@@ -103,7 +106,7 @@ export function NavigationDrawer({
           >
             <span className="flex items-center gap-2.5">
               <Layers className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              <span>Manage All Domains</span>
+              <span>Manage All Apps</span>
             </span>
             <span className="text-xs text-slate-500 font-mono tabular-nums">
               {domains.length}
@@ -123,7 +126,7 @@ export function NavigationDrawer({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search your websites..."
+                placeholder="Search your apps..."
                 className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-950 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
               />
             </div>
@@ -133,7 +136,7 @@ export function NavigationDrawer({
         {/* Saved Websites List */}
         <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1">
           <div className="px-2 py-1 text-xs font-medium text-slate-500">
-            Your Websites
+            My Apps
           </div>
 
           {domains.length === 0 ? (
@@ -241,6 +244,54 @@ export function NavigationDrawer({
                 </div>
               );
             })
+          )}
+        </div>
+
+        {/* Google Account Footer */}
+        <div className="p-3 border-t border-slate-200 bg-slate-50/80 shrink-0">
+          {authReady && user ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'Google avatar'}
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                  />
+                ) : (
+                  <span className="w-8 h-8 rounded-full bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                    {(user.displayName?.[0] || user.email?.[0] || 'G').toUpperCase()}
+                  </span>
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-900 truncate">
+                    {user.displayName || 'Google Account'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {user.email}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                title="Sign out"
+                aria-label="Sign out of Google account"
+                className="p-2 rounded-lg text-slate-500 hover:text-red-700 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!authReady || isSigningIn}
+              onClick={() => void signInWithGoogle()}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <span>{isSigningIn ? 'Signing in...' : 'Sign in with Google'}</span>
+            </button>
           )}
         </div>
       </aside>

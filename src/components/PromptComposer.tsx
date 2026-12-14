@@ -23,6 +23,7 @@ import type {
   GeminiThinkingDepth,
   UploadedAttachment,
 } from '../types';
+import { safeReadJson } from '../utils/http';
 
 interface PromptComposerProps {
   prompt: string;
@@ -76,9 +77,12 @@ export function PromptComposer({
   const [menuOpen, setMenuOpen] = useState(false);
   const [geminiMenuOpen, setGeminiMenuOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [isDraggingPlus, setIsDraggingPlus] = useState(false);
+  const [isDraggingPaste, setIsDraggingPaste] = useState(false);
 
   const [geminiBusy, setGeminiBusy] = useState<'enhance' | 'ideas' | null>(null);
   const [geminiError, setGeminiError] = useState<string | null>(null);
+  const [geminiRetryable, setGeminiRetryable] = useState(false);
   const [undoPrompt, setUndoPrompt] = useState<string | null>(null);
   const [geminiIdeas, setGeminiIdeas] = useState<GeminiIdeaSuggestion[]>([]);
 
@@ -132,8 +136,49 @@ export function PromptComposer({
   const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDragging(false);
+    setIsDraggingPlus(false);
+    setIsDraggingPaste(false);
+    if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      setMenuOpen(false);
+      await onAddAttachments(event.dataTransfer.files);
+    }
+  };
+
+  const handlePlusDrop = async (event: React.DragEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDragging(false);
+    setIsDraggingPlus(false);
+    setMenuOpen(false);
     if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
       await onAddAttachments(event.dataTransfer.files);
+      return;
+    }
+    const droppedText = event.dataTransfer.getData('text/plain');
+    if (droppedText.trim()) {
+      setPasteContent(droppedText);
+      setPasteFilename(inferFilenameFromContent(droppedText));
+      setPastePanelOpen(true);
+    }
+  };
+
+  const handlePastePanelDrop = async (
+    event: React.DragEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDragging(false);
+    setIsDraggingPaste(false);
+    setPasteError(null);
+    if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      await onAddAttachments(event.dataTransfer.files);
+      setPastePanelOpen(false);
+      return;
+    }
+    const droppedText = event.dataTransfer.getData('text/plain');
+    if (droppedText.trim()) {
+      setPasteContent(droppedText);
+      setPasteFilename(inferFilenameFromContent(droppedText));
     }
   };
 
@@ -298,11 +343,13 @@ export function PromptComposer({
     }
   };
 
-  const handleGeminiEnhance = async () => {
+  const handleGeminiEnhance = async (overrideModel?: GeminiModelId) => {
     if (geminiBusy || isGenerating) return;
     setGeminiBusy('enhance');
     setGeminiError(null);
+    setGeminiRetryable(false);
     const previousText = prompt;
+    const modelToUse = overrideModel ?? geminiModel;
     try {
       const res = await fetch('/api/gemini/assist', {
         method: 'POST',
@@ -313,14 +360,18 @@ export function PromptComposer({
           fullDomain,
           currentHtml,
           attachmentNames: attachments.map((a) => a.name),
-          geminiModel,
+          geminiModel: modelToUse,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         enhancedPrompt?: string;
         error?: string;
-      };
+        retryable?: boolean;
+      }>(res);
       if (!res.ok || !data.enhancedPrompt) {
+        if (data.retryable || res.status === 503 || res.status === 429) {
+          setGeminiRetryable(true);
+        }
         throw new Error(data.error || 'Gemini prompt enhancement failed.');
       }
       setUndoPrompt(previousText);
@@ -335,10 +386,12 @@ export function PromptComposer({
     }
   };
 
-  const handleGeminiIdeas = async () => {
+  const handleGeminiIdeas = async (overrideModel?: GeminiModelId) => {
     if (geminiBusy || isGenerating) return;
     setGeminiBusy('ideas');
     setGeminiError(null);
+    setGeminiRetryable(false);
+    const modelToUse = overrideModel ?? geminiModel;
     try {
       const res = await fetch('/api/gemini/assist', {
         method: 'POST',
@@ -349,14 +402,18 @@ export function PromptComposer({
           fullDomain,
           currentHtml,
           attachmentNames: attachments.map((a) => a.name),
-          geminiModel,
+          geminiModel: modelToUse,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         ideas?: GeminiIdeaSuggestion[];
         error?: string;
-      };
+        retryable?: boolean;
+      }>(res);
       if (!res.ok || !data.ideas) {
+        if (data.retryable || res.status === 503 || res.status === 429) {
+          setGeminiRetryable(true);
+        }
         throw new Error(data.error || 'Failed to generate ideas.');
       }
       setGeminiIdeas(data.ideas);
@@ -382,7 +439,11 @@ export function PromptComposer({
         e.preventDefault();
         setIsDragging(true);
       }}
-      onDragLeave={() => setIsDragging(false)}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDragging(false);
+        }
+      }}
       onDrop={handleDrop}
       className={`relative rounded-xl border bg-white transition-colors ${
         isDragging
@@ -537,21 +598,54 @@ export function PromptComposer({
           </div>
 
           {geminiError && (
-            <span className="text-red-600 font-medium">{geminiError}</span>
+            <div className="flex flex-wrap items-center gap-2 text-red-600 font-medium">
+              <span>{geminiError}</span>
+              {geminiRetryable && geminiModel !== 'gemini-3.1-flash-lite' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onGeminiModelChange('gemini-3.1-flash-lite');
+                    handleGeminiEnhance('gemini-3.1-flash-lite');
+                  }}
+                  className="text-blue-700 hover:underline font-medium cursor-pointer"
+                >
+                  Use 3.1 Flash Lite
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {/* Inline Paste File Panel */}
+      {/* Inline Paste & Drag-Drop File Panel */}
       {pastePanelOpen && (
         <form
           onSubmit={handleAttachPastedTextFile}
-          className="mx-3 mt-3 rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 space-y-2"
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsDraggingPaste(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setIsDraggingPaste(false);
+            }
+          }}
+          onDrop={handlePastePanelDrop}
+          className={`mx-3 mt-3 rounded-lg border-2 border-dashed p-2.5 space-y-2 transition-colors ${
+            isDraggingPaste
+              ? 'border-blue-600 bg-blue-100/60'
+              : 'border-blue-200 bg-blue-50/40'
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-900 flex items-center gap-1.5">
               <ClipboardPaste className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
-              <span>Paste File, Photo, or File Content</span>
+              <span>
+                {isDraggingPaste
+                  ? 'Drop file here to attach'
+                  : 'Drag & Drop or Paste File'}
+              </span>
             </span>
             <button
               type="button"
@@ -578,7 +672,7 @@ export function PromptComposer({
             }}
             onPaste={handlePasteZonePaste}
             rows={3}
-            placeholder="Press Ctrl+V (or Cmd+V) to paste a copied file/image, or paste text, CSV, JSON, HTML, or Markdown..."
+            placeholder="Drag & drop a file here (or onto +), press Ctrl+V to paste a file/photo, or paste text/CSV/JSON..."
             className="w-full resize-none rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
           />
 
@@ -624,7 +718,7 @@ export function PromptComposer({
       {/* Bottom Action Bar inside Prompt Box */}
       <div className="px-3 pb-3 pt-1 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          {/* + Upload Button & Popover */}
+          {/* + Upload & Drop Button & Popover */}
           <div className="relative" ref={menuContainerRef}>
             <button
               type="button"
@@ -632,13 +726,24 @@ export function PromptComposer({
                 setGeminiMenuOpen(false);
                 setMenuOpen((prev) => !prev);
               }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDraggingPlus(true);
+              }}
+              onDragLeave={() => setIsDraggingPlus(false)}
+              onDrop={handlePlusDrop}
               aria-expanded={menuOpen}
-              aria-label="Add file, photo, or video"
-              title="Attach photo, video, or file"
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                menuOpen
-                  ? 'border-blue-600 bg-blue-50 text-blue-700'
-                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+              aria-label="Add, paste, or drop file, photo, or video"
+              title="Click to upload or paste, or drag and drop a file onto +"
+              className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                isDraggingPlus
+                  ? 'border-blue-600 bg-blue-600 text-white ring-2 ring-blue-600/25 scale-105'
+                  : menuOpen || pastePanelOpen
+                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                    : isDragging
+                      ? 'border-blue-500 bg-blue-50 text-blue-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-950'
               }`}
             >
               {isUploading ? (
@@ -718,6 +823,19 @@ export function PromptComposer({
                   role="menuitem"
                   disabled={isReadingClipboard}
                   onClick={handleOpenPasteOption}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onDrop={async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDragging(false);
+                    setMenuOpen(false);
+                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                      await onAddAttachments(e.dataTransfer.files);
+                    }
+                  }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
@@ -729,10 +847,10 @@ export function PromptComposer({
                   </div>
                   <div>
                     <div className="text-sm font-medium text-slate-900">
-                      Paste File
+                      Paste or Drop File
                     </div>
                     <div className="text-xs text-slate-500">
-                      Ctrl+V file, photo, or text
+                      Drag onto + or Ctrl+V file/text
                     </div>
                   </div>
                 </button>
@@ -761,7 +879,9 @@ export function PromptComposer({
               ) : (
                 <Sparkles className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
               )}
-              <span>Gemini AI</span>
+              <span>
+                {geminiModel === 'gemini-4-hydrogen' ? '4 Hydrogen' : '3.1 Lite'}
+              </span>
             </button>
 
             {geminiMenuOpen && (
@@ -783,7 +903,7 @@ export function PromptComposer({
                 <button
                   type="button"
                   disabled={geminiBusy !== null || isGenerating}
-                  onClick={handleGeminiEnhance}
+                  onClick={() => handleGeminiEnhance()}
                   className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <div className="w-7 h-7 rounded-md bg-blue-50 text-blue-700 flex items-center justify-center shrink-0 mt-0.5">
@@ -807,7 +927,7 @@ export function PromptComposer({
                 <button
                   type="button"
                   disabled={geminiBusy !== null || isGenerating}
-                  onClick={handleGeminiIdeas}
+                  onClick={() => handleGeminiIdeas()}
                   className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <div className="w-7 h-7 rounded-md bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">
@@ -966,7 +1086,7 @@ export function PromptComposer({
               </>
             ) : (
               <>
-                <span>{hasExistingSite ? 'Update Site' : 'Build Site'}</span>
+                <span>{hasExistingSite ? 'Update' : 'Run'}</span>
                 <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
               </>
             )}

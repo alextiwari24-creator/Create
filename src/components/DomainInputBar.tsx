@@ -2,6 +2,13 @@ import { useEffect, useState } from 'react';
 import { Globe, Check, Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import { TLD_OPTIONS } from '../data/starters';
 import type { DomainSite } from '../types';
+import {
+  DOMAIN_ROOT_LABEL,
+  formatSubdomain,
+  sanitizeDomainLabel,
+  sanitizeDomainTld,
+} from '../utils/domain';
+import { safeReadJson } from '../utils/http';
 
 interface DomainInputBarProps {
   domainName: string;
@@ -45,14 +52,9 @@ export function DomainInputBar({
   );
   const [isChecking, setIsChecking] = useState(false);
 
-  const normalizedName =
-    domainName
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '') || 'mysite';
-  const normalizedTld = tld.startsWith('.') ? tld : `.${tld}`;
-  const fullDomain = `${normalizedName}${normalizedTld}`;
+  const normalizedName = sanitizeDomainLabel(domainName);
+  const normalizedTld = sanitizeDomainTld(tld);
+  const fullDomain = formatSubdomain(normalizedName, normalizedTld);
 
   const localConflict = existingDomains.find(
     (d) =>
@@ -81,7 +83,7 @@ export function DomainInputBar({
           signal: controller.signal,
         });
         if (!res.ok) return;
-        const data = (await res.json()) as AvailabilityResponse;
+        const data = await safeReadJson<AvailabilityResponse>(res);
         if (!cancelled) {
           setServerCheck(data);
         }
@@ -126,7 +128,7 @@ export function DomainInputBar({
             !existingDomains.some(
               (d) =>
                 d.fullDomain.toLowerCase() ===
-                  `${normalizedName}${ext}`.toLowerCase() &&
+                  formatSubdomain(normalizedName, ext).toLowerCase() &&
                 d.id !== activeSiteId
             )
         )
@@ -170,12 +172,20 @@ export function DomainInputBar({
               .replace(/[^a-z0-9-]/g, '');
             onDomainNameChange(raw);
           }}
-          placeholder="type-your-domain"
-          aria-label="Custom domain name"
+          placeholder="sitename"
+          aria-label="Site name"
           className="flex-1 min-w-0 py-2.5 px-1 text-sm font-mono text-slate-950 placeholder:text-slate-400 focus:outline-none bg-transparent"
         />
 
-        {/* TLD Selector right after domain name */}
+        {/* Constant .aistudio parent subdomain label */}
+        <span
+          aria-label="Subdomain root"
+          className="flex items-center px-2 text-sm font-mono text-slate-500 bg-slate-50/70 border-l border-slate-200 select-none shrink-0"
+        >
+          .{DOMAIN_ROOT_LABEL}
+        </span>
+
+        {/* TLD Selector right after .aistudio */}
         <div className="border-l border-slate-200 bg-slate-50 flex items-center shrink-0">
           {customTldMode ? (
             <div className="flex items-center pr-1.5">
@@ -354,8 +364,7 @@ export function DomainInputBar({
               }}
               className="font-mono text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
             >
-              {normalizedName}
-              {ext}
+              {formatSubdomain(normalizedName, ext)}
             </button>
           ))}
         </div>

@@ -4,6 +4,13 @@ import {
   HarmCategory,
   Type,
 } from '@google/genai';
+import {
+  generateContentWithFallback,
+  isKeyOrAuthError,
+  isSafetySdkError,
+  isTransientGeminiError,
+  parseGeminiJson,
+} from './server-gemini.js';
 
 export interface SafetyCheckResult {
   allowed: boolean;
@@ -327,9 +334,10 @@ export async function screenWithGeminiPolicyGate(
   parts.push({ text: inspectionText });
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
+    const { response } = await generateContentWithFallback(ai, {
+      primaryModel: 'gemini-3.1-flash-lite',
       contents: { parts },
+      thinkingDepth: 'MINIMAL',
       config: {
         systemInstruction: `You are a strict Google AI Studio Account Safety & Acceptable Use Policy Gatekeeper.
 Decide whether fulfilling this request (building, editing, enhancing, or answering on a website) is SAFE and ALLOWED under Google's Generative AI Prohibited Use Policy and Terms of Service, or whether it MUST BE BLOCKED to prevent account suspension.
@@ -397,11 +405,11 @@ Return JSON strictly matching the schema.`,
       };
     }
 
-    const parsed = JSON.parse(raw) as {
+    const parsed = parseGeminiJson<{
       allowed?: boolean;
       category?: string;
       reason?: string;
-    };
+    }>(raw);
 
     if (parsed.allowed !== true) {
       return {
@@ -415,17 +423,11 @@ Return JSON strictly matching the schema.`,
 
     return { allowed: true };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    // Re-throw genuine API key/quota configuration errors so the user sees the real setup error
-    if (
-      msg.includes('GEMINI_API_KEY') ||
-      msg.includes('API_KEY_INVALID') ||
-      msg.includes('PERMISSION_DENIED')
-    ) {
+    // Re-throw API key, auth, or transient 503/429 high-demand errors so the caller surfaces Retry/Fallback cleanly
+    if (isKeyOrAuthError(err) || isTransientGeminiError(err)) {
       throw err;
     }
-    // If the SDK blocked the request due to safety or prohibited content, fail closed
-    if (/safety|prohibited|blocked|recitation/i.test(msg)) {
+    if (isSafetySdkError(err)) {
       return {
         allowed: false,
         category: 'Google AI Studio Safety Policy',
@@ -433,7 +435,7 @@ Return JSON strictly matching the schema.`,
           'This request was blocked by AI safety policies to prevent Google AI Studio account suspension.',
       };
     }
-    // Fail closed if policy verification itself could not complete
+    // Fail closed if policy verification itself encountered a non-transient refusal
     return {
       allowed: false,
       category: 'Policy Gate Unavailable',

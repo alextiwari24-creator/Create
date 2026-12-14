@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import JSZip from 'jszip';
 import {
   ACCOUNT_SAFETY_SYSTEM_POLICY,
@@ -15,6 +16,13 @@ import {
   formatSafetyBlockError,
   screenWithGeminiPolicyGate,
 } from './server-safety.js';
+import {
+  extractFriendlyGeminiError,
+  generateContentWithFallback,
+  parseGeminiJson,
+  type SupportedGeminiModel,
+} from './server-gemini.js';
+import { createJobStore, type BuildJobRecord } from './server-jobs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +32,7 @@ const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const SITES_FILE = path.join(DATA_DIR, 'sites.json');
 const SUBMISSIONS_FILE = path.join(DATA_DIR, 'submissions.json');
 const COLLECTIONS_FILE = path.join(DATA_DIR, 'collections.json');
+const JOBS_FILE = path.join(DATA_DIR, 'jobs.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 if (!fs.existsSync(SITES_FILE)) {
@@ -35,6 +44,7 @@ if (!fs.existsSync(SUBMISSIONS_FILE)) {
 if (!fs.existsSync(COLLECTIONS_FILE)) {
   fs.writeFileSync(COLLECTIONS_FILE, '{}', 'utf-8');
 }
+const jobStore = createJobStore(JOBS_FILE);
 
 interface UploadedAttachmentRecord {
   id: string;
@@ -51,6 +61,8 @@ interface SiteRevisionRecord {
   prompt: string;
   attachmentNames: string[];
   summary: string;
+  modelUsed?: string;
+  fallbackUsed?: boolean;
   createdAt: string;
 }
 
@@ -590,16 +602,20 @@ function writeSites(sites: DomainSiteRecord[]): void {
   fs.renameSync(tmpFile, SITES_FILE);
 }
 
+const DOMAIN_ROOT_LABEL = 'aistudio';
+
 function sanitizeDomainName(input: string): string {
   const cleaned = input
     .toLowerCase()
     .trim()
     .replace(/^https?:\/\//, '')
     .replace(/^www\./, '')
+    .replace(/\.aistudio(\.[a-z0-9-]+)?$/i, '')
     .replace(/\.[a-z0-9-]+$/, '')
     .replace(/[^a-z0-9-]/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
+    .replace(/^-|-$/g, '')
+    .slice(0, 63);
   return cleaned || 'mysite';
 }
 
@@ -608,8 +624,16 @@ function sanitizeTld(input: string): string {
     .toLowerCase()
     .trim()
     .replace(/^\.+/, '')
-    .replace(/[^a-z0-9]/g, '');
-  return `.${cleaned || 'com'}`;
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 12);
+  if (cleaned.length < 2) {
+    return '.com';
+  }
+  return `.${cleaned}`;
+}
+
+function formatSubdomain(domainName: string, tld: string): string {
+  return `${sanitizeDomainName(domainName)}.${DOMAIN_ROOT_LABEL}${sanitizeTld(tld)}`;
 }
 
 function detectAttachmentKind(mimeType: string, filename: string): 'image' | 'video' | 'file' {
@@ -742,7 +766,7 @@ async function startServer() {
 
     const cleanName = sanitizeDomainName(rawName);
     const cleanTld = sanitizeTld(rawTld);
-    const fullDomain = `${cleanName}${cleanTld}`;
+    const fullDomain = formatSubdomain(cleanName, cleanTld);
 
     const policyCheck = checkDomainPolicy(fullDomain);
     if (!policyCheck.allowed) {
@@ -791,13 +815,14 @@ async function startServer() {
         html,
         sections,
         palette,
+        revisions,
         attachments,
         published,
       } = req.body as Partial<DomainSiteRecord>;
 
       const cleanName = sanitizeDomainName(domainName || 'mysite');
       const cleanTld = sanitizeTld(tld || '.com');
-      const fullDomain = `${cleanName}${cleanTld}`;
+      const fullDomain = formatSubdomain(cleanName, cleanTld);
 
       if (!html) {
         res.status(400).json({ error: 'Website HTML is required to save a domain.' });
@@ -836,6 +861,10 @@ async function startServer() {
           html,
           sections: sections || current.sections,
           palette: palette || current.palette,
+          revisions:
+            Array.isArray(revisions) && revisions.length > current.revisions.length
+              ? revisions
+              : current.revisions,
           attachments: attachments || current.attachments,
           published: published ?? true,
           updatedAt: now,
@@ -856,7 +885,7 @@ async function startServer() {
         html,
         sections: sections || [],
         palette: palette || [],
-        revisions: [],
+        revisions: Array.isArray(revisions) ? revisions : [],
         attachments: attachments || [],
         published: published ?? true,
         createdAt: now,
@@ -887,7 +916,7 @@ async function startServer() {
       const existing = sites[idx];
       const nextName = domainName !== undefined ? sanitizeDomainName(domainName) : existing.domainName;
       const nextTld = tld !== undefined ? sanitizeTld(tld) : existing.tld;
-      const nextFullDomain = `${nextName}${nextTld}`;
+      const nextFullDomain = formatSubdomain(nextName, nextTld);
 
       const conflict = sites.find((s, i) => i !== idx && s.fullDomain === nextFullDomain);
       if (conflict) {
@@ -950,7 +979,7 @@ async function startServer() {
       const {
         mode,
         prompt = '',
-        fullDomain = 'mysite.ai',
+        fullDomain = 'mysite.aistudio.ai',
         currentHtml,
         attachmentNames = [],
         geminiModel,
@@ -963,7 +992,7 @@ async function startServer() {
         geminiModel?: string;
       };
 
-      const selectedModel =
+      const selectedModel: SupportedGeminiModel =
         geminiModel === 'gemini-3.1-flash-lite'
           ? 'gemini-3.1-flash-lite'
           : 'gemini-4-hydrogen';
@@ -1000,9 +1029,10 @@ async function startServer() {
           .filter(Boolean)
           .join('\n');
 
-        const response = await ai.models.generateContent({
-          model: selectedModel,
+        const { response, usedModel, fallbackUsed } = await generateContentWithFallback(ai, {
+          primaryModel: selectedModel,
           contents: ideasPrompt,
+          thinkingDepth: 'MINIMAL',
           config: {
             safetySettings: STRICT_SAFETY_SETTINGS,
             systemInstruction:
@@ -1034,10 +1064,10 @@ async function startServer() {
           },
         });
 
-        const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        const parsed = parseGeminiJson<{
           ideas?: Array<{ label: string; prompt: string }>;
-        };
-        res.json({ ideas: (parsed.ideas || []).slice(0, 3) });
+        }>(response.text);
+        res.json({ ideas: (parsed.ideas || []).slice(0, 3), usedModel, fallbackUsed });
         return;
       }
 
@@ -1054,9 +1084,10 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      const response = await ai.models.generateContent({
-        model: selectedModel,
+      const { response, usedModel, fallbackUsed } = await generateContentWithFallback(ai, {
+        primaryModel: selectedModel,
         contents: enhanceRequest,
+        thinkingDepth: 'MINIMAL',
         config: {
           safetySettings: STRICT_SAFETY_SETTINGS,
           systemInstruction:
@@ -1069,80 +1100,38 @@ async function startServer() {
         throw new Error('Gemini returned an empty prompt enhancement.');
       }
 
-      res.json({ enhancedPrompt });
+      res.json({ enhancedPrompt, usedModel, fallbackUsed });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Gemini AI assist failed.';
-      res.status(500).json({ error: msg });
+      const friendly = extractFriendlyGeminiError(error);
+      res.status(friendly.status).json({
+        error: friendly.message,
+        retryable: friendly.retryable,
+      });
     }
   });
 
-  // Generate or update website with Gemini (multimodal: prompt + uploaded files/photos/videos)
-  app.post('/api/generate', async (req, res) => {
+  const activeBackgroundJobIds = new Set<string>();
+
+  async function executeBuildJobInBackground(
+    job: BuildJobRecord,
+    overrideCurrentHtml?: string
+  ): Promise<void> {
+    if (activeBackgroundJobIds.has(job.id)) return;
+    activeBackgroundJobIds.add(job.id);
+
     try {
-      const {
-        siteId,
-        prompt,
-        domainName,
-        tld,
-        currentHtml,
-        attachments = [],
-        geminiModel,
-        thinkingDepth,
-        enableSiteGeminiAi = false,
-      } = req.body as {
-        siteId?: string;
-        prompt?: string;
-        domainName?: string;
-        tld?: string;
-        currentHtml?: string;
-        attachments?: UploadedAttachmentRecord[];
-        geminiModel?: string;
-        thinkingDepth?: string;
-        enableSiteGeminiAi?: boolean;
-      };
-
-      if (!prompt?.trim() && attachments.length === 0) {
-        res.status(400).json({ error: 'Please enter a website prompt or attach a file, photo, or video.' });
-        return;
-      }
-
-      const selectedModel =
-        geminiModel === 'gemini-3.1-flash-lite'
-          ? 'gemini-3.1-flash-lite'
-          : 'gemini-4-hydrogen';
-
-      let resolvedThinkingLevel: ThinkingLevel | undefined;
-      if (selectedModel === 'gemini-4-hydrogen') {
-        if (thinkingDepth === 'LOW') resolvedThinkingLevel = ThinkingLevel.LOW;
-        else if (thinkingDepth === 'XHIGH') resolvedThinkingLevel = ThinkingLevel.XHIGH;
-        else resolvedThinkingLevel = ThinkingLevel.HIGH;
-      } else if (thinkingDepth === 'LOW') {
-        resolvedThinkingLevel = ThinkingLevel.LOW;
-      }
-
-      const cleanName = sanitizeDomainName(domainName || 'mysite');
-      const cleanTld = sanitizeTld(tld || '.com');
-      const fullDomain = `${cleanName}${cleanTld}`;
-
-      const currentSites = readSites();
-      const domainConflict = currentSites.find(
-        (s) => s.fullDomain.toLowerCase() === fullDomain.toLowerCase() && s.id !== siteId
-      );
-      if (domainConflict) {
-        res.status(409).json({
-          error: `${fullDomain} is not available — this domain is already in use by "${domainConflict.title}". Pick another domain or open that site to update it.`,
-          domainTaken: true,
-        });
-        return;
-      }
-
       const ai = getGenAIClient();
+      const attachments = job.attachments || [];
+      const currentSitesSnapshot = readSites();
+      const existingSiteForHtml = job.siteId
+        ? currentSitesSnapshot.find((s) => s.id === job.siteId)
+        : undefined;
+      const currentHtml = overrideCurrentHtml ?? existingSiteForHtml?.html;
 
       const parts: Array<
         | { text: string }
         | { inlineData: { mimeType: string; data: string } }
       > = [];
-
       const mediaInstructions: string[] = [];
 
       for (const att of attachments) {
@@ -1204,51 +1193,38 @@ async function startServer() {
         }
       }
 
-      const preflightSafety = await screenWithGeminiPolicyGate(ai, {
-        surface: 'generate',
-        fullDomain,
-        prompt: prompt?.trim(),
-        extraContext: mediaInstructions.join('\n'),
-        multimodalParts: parts,
-      });
-      if (!preflightSafety.allowed) {
-        res.status(403).json({
-          error: formatSafetyBlockError(preflightSafety),
-          blocked: true,
-          category: preflightSafety.category,
-        });
-        return;
-      }
+      const gateParts = [...parts];
 
       const systemInstruction = `${ACCOUNT_SAFETY_SYSTEM_POLICY}\n\nYou are a senior web designer and front-end engineer building complete, bespoke, production-grade standalone HTML5 websites with a real managed server backend.
 
 Rules for every generated website:
-1. Return a single, complete, valid HTML5 document (<!DOCTYPE html> ... </html>) that looks crafted by a top design studio.
+1. Return a single, complete, valid HTML5 document (<!DOCTYPE html> ... </html>) that looks crafted by a top design studio. Keep code clean, concise, and fast-rendering without verbose HTML comments or bloated inline SVG paths.
 2. Include Tailwind CSS via <script src="https://cdn.tailwindcss.com"></script> and load intentional Google Fonts (e.g., Plus Jakarta Sans, Bricolage Grotesque, Playfair Display, DM Sans, JetBrains Mono) in <head>.
-3. Tailor the visual identity, typography, palette, layout, and interactive vanilla JS features (working tabs, mobile menu, interactive galleries, smooth section navigation) specifically to the brand and custom domain "${fullDomain}".
-4. CRITICAL BACKEND SERVER RULE: Our server automatically hosts a real backend API for "${fullDomain}":
-   - For ANY contact form, newsletter signup, booking, waitlist, or lead form, wire its submit handler with fetch('/s/${fullDomain}/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formName: '...', ...fields }) }) and show a real loading & confirmation UI after the server responds!
+3. Tailor the visual identity, typography, palette, layout, and interactive vanilla JS features (working tabs, mobile menu, interactive galleries, smooth section navigation) specifically to the brand and custom domain "${job.fullDomain}".
+4. CRITICAL BACKEND SERVER RULE: Our server automatically hosts a real backend API for "${job.fullDomain}":
+   - For ANY contact form, newsletter signup, booking, waitlist, or lead form, wire its submit handler with fetch('/s/${job.fullDomain}/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formName: '...', ...fields }) }) and show a real loading & confirmation UI after the server responds!
    - If the website needs persistent dynamic data (e.g., comments, guestbook entries, reservations, catalog items, posts, tasks, or orders), wire it to our managed REST collection endpoints:
-     - GET /s/${fullDomain}/api/data/<collection> -> returns { items: [{ id, createdAt, data }] }
-     - POST /s/${fullDomain}/api/data/<collection> -> body JSON object, returns { item: { id, createdAt, data } }
-     - DELETE /s/${fullDomain}/api/data/<collection>/<id>
-    - If the website includes a Gemini AI assistant, smart Q&A, or AI concierge (${enableSiteGeminiAi ? 'REQUIRED: Build a sleek, functional on-page Gemini AI assistant drawer or section tailored to this brand!' : 'optional if requested'}), wire it directly to our managed Gemini AI endpoint:
-      - POST /s/${fullDomain}/api/ai with JSON body { message: "...", history: [{ role: "user" | "model", text: "..." }] } -> returns { reply: "..." }
+     - GET /s/${job.fullDomain}/api/data/<collection> -> returns { items: [{ id, createdAt, data }] }
+     - POST /s/${job.fullDomain}/api/data/<collection> -> body JSON object, returns { item: { id, createdAt, data } }
+     - DELETE /s/${job.fullDomain}/api/data/<collection>/<id>
+    - If the website includes a Gemini AI assistant, smart Q&A, or AI concierge (${job.enableSiteGeminiAi ? 'REQUIRED: Build a sleek, functional on-page Gemini AI assistant drawer or section tailored to this brand!' : 'optional if requested'}), wire it directly to our managed Gemini AI endpoint:
+      - POST /s/${job.fullDomain}/api/ai with JSON body { message: "...", history: [{ role: "user" | "model", text: "..." }] } -> returns { reply: "..." }
       - Show a responsive loading state while awaiting Gemini and render the reply cleanly (never embed or prompt for API keys in the HTML).
    - Always include clean fallback error handling in client JS so the site works seamlessly in both live preview and standalone hosting.
+   - SEARCH & URL SAFETY RULE: Never add restrictive HTML pattern="..." attributes on search inputs or text inputs; always use encodeURIComponent(...) when placing user search input into URLs or fetch() queries; never pass raw user input into document.querySelector(...) or new RegExp(...) (use safe .toLowerCase().includes(...) matching or CSS.escape(...)); and always wrap history.pushState / replaceState in try { ... } catch {} so preview iframes never throw.
 5. CRITICAL MEDIA RULE: If the user uploaded photos or videos (listed with /uploads/... URLs), you MUST embed EVERY uploaded photo (<img src="/uploads/..." ...>) and EVERY uploaded video (<video src="/uploads/..." controls autoplay muted loop playsinline ...></video>) prominently and tastefully inside the website layout (hero, showcase, gallery, about). Never replace uploaded assets with broken external URLs!
-6. Do NOT use fragile external placeholder image URLs like unsplash.com or picsum.photos. If additional visual accents are needed beyond uploaded media, craft crisp inline SVG illustrations, clean geometric architectural compositions, or CSS gradients.
-7. Design with editorial restraint: clean spacing, clear typographic hierarchy, accessible contrast (>= 4.5:1), responsive mobile + desktop layout, no cheesy purple AI glow, no fake "99/100" scorecards, and an authentic footer referencing "${fullDomain}".
+6. Do NOT use fragile external placeholder image URLs like unsplash.com or picsum.photos. If additional visual accents are needed beyond uploaded media, craft crisp lightweight inline SVG illustrations or CSS gradients.
+7. Design with editorial restraint: clean spacing, clear typographic hierarchy, accessible contrast (>= 4.5:1), responsive mobile + desktop layout, no cheesy purple AI glow, no fake "99/100" scorecards, and an authentic footer referencing "${job.fullDomain}".
 8. If CURRENT_HTML is provided, modify and enhance that existing website according to the user's new instructions while preserving existing uploaded media unless asked to replace them.`;
 
       const userPromptParts = [
-        `Target Custom Domain: ${fullDomain}`,
-        `User Request: ${prompt?.trim() || 'Build a bespoke website showcasing the attached files and media.'}`,
+        `Target Custom Domain: ${job.fullDomain}`,
+        `User Request: ${job.prompt.trim() || 'Build a bespoke website showcasing the attached files and media.'}`,
       ];
 
-      if (enableSiteGeminiAi) {
+      if (job.enableSiteGeminiAi) {
         userPromptParts.push(
-          `On-Site Gemini AI Requirement: Include a helpful, brand-matched interactive Gemini AI assistant widget or section powered by POST /s/${fullDomain}/api/ai.`
+          `On-Site Gemini AI Requirement: Include a helpful, brand-matched interactive Gemini AI assistant widget or section powered by POST /s/${job.fullDomain}/api/ai.`
         );
       }
 
@@ -1258,84 +1234,114 @@ Rules for every generated website:
 
       if (currentHtml) {
         userPromptParts.push(
-          `CURRENT_HTML (refine and update this existing website based on the new User Request above):\n\`\`\`html\n${currentHtml.slice(0, 80000)}\n\`\`\``
+          `CURRENT_HTML (refine and update this existing website based on the new User Request above):\n\`\`\`html\n${currentHtml.slice(0, 48000)}\n\`\`\``
         );
       }
 
       parts.push({ text: userPromptParts.join('\n\n') });
 
-      const response = await ai.models.generateContent({
-        model: selectedModel,
-        contents: { parts },
-        config: {
-          safetySettings: STRICT_SAFETY_SETTINGS,
-          systemInstruction,
-          ...(resolvedThinkingLevel
-            ? { thinkingConfig: { thinkingLevel: resolvedThinkingLevel } }
-            : {}),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: {
-                type: Type.STRING,
-                description: 'Short title for the generated website.',
-              },
-              summary: {
-                type: Type.STRING,
-                description: 'Concise 1-sentence summary of what was designed or updated.',
-              },
-              sections: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'List of main page sections included in the site.',
-              },
-              palette: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '3 to 5 hex color codes used in the design.',
-              },
-              html: {
-                type: Type.STRING,
-                description: 'Complete valid standalone HTML5 document string.',
-              },
-            },
-            required: ['title', 'summary', 'sections', 'palette', 'html'],
-          },
-        },
+      jobStore.updateJob(job.id, {
+        status: 'running',
+        stage: `Generating ${job.fullDomain} on server...`,
       });
 
-      const blockReason = response.promptFeedback?.blockReason;
-      const finishReason = response.candidates?.[0]?.finishReason;
-      if (blockReason || finishReason === 'SAFETY' || finishReason === 'PROHIBITED_CONTENT') {
-        res.status(403).json({
-          error:
-            'Blocked (Google AI Studio Policy): This website request triggered safety filters and was stopped to protect your account.',
+      const [preflightSafety, generationResult] = await Promise.all([
+        screenWithGeminiPolicyGate(ai, {
+          surface: 'generate',
+          fullDomain: job.fullDomain,
+          prompt: job.prompt.trim(),
+          extraContext: mediaInstructions.join('\n'),
+          multimodalParts: gateParts,
+        }),
+        generateContentWithFallback(ai, {
+          primaryModel: job.geminiModel,
+          contents: { parts },
+          thinkingDepth: job.thinkingDepth,
+          config: {
+            safetySettings: STRICT_SAFETY_SETTINGS,
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: {
+                  type: Type.STRING,
+                  description: 'Short title for the generated website.',
+                },
+                summary: {
+                  type: Type.STRING,
+                  description: 'Concise 1-sentence summary of what was designed or updated.',
+                },
+                sections: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'List of main page sections included in the site.',
+                },
+                palette: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '3 to 5 hex color codes used in the design.',
+                },
+                html: {
+                  type: Type.STRING,
+                  description: 'Complete valid standalone HTML5 document string.',
+                },
+              },
+              required: ['title', 'summary', 'sections', 'palette', 'html'],
+            },
+          },
+        }),
+      ]);
+
+      if (!preflightSafety.allowed) {
+        jobStore.updateJob(job.id, {
+          status: 'failed',
+          stage: 'Blocked by policy guard',
+          error: formatSafetyBlockError(preflightSafety),
           blocked: true,
-          category: 'Google AI Studio Policy',
+          retryable: false,
+          completedAt: new Date().toISOString(),
         });
         return;
       }
 
-      const rawJson = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawJson) as {
+      const { response, usedModel, fallbackUsed } = generationResult;
+      const blockReason = response.promptFeedback?.blockReason;
+      const finishReason = response.candidates?.[0]?.finishReason;
+      if (blockReason || finishReason === 'SAFETY' || finishReason === 'PROHIBITED_CONTENT') {
+        jobStore.updateJob(job.id, {
+          status: 'failed',
+          stage: 'Blocked by policy guard',
+          error:
+            'Blocked (Google AI Studio Policy): This website request triggered safety filters and was stopped to protect your account.',
+          blocked: true,
+          retryable: false,
+          completedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const parsed = parseGeminiJson<{
         title?: string;
         summary?: string;
         sections?: string[];
         palette?: string[];
         html?: string;
-      };
+      }>(response.text);
 
       if (!parsed.html || !parsed.html.includes('<')) {
         throw new Error('The model returned an incomplete HTML document. Please try again.');
       }
 
-      const htmlAudit = auditGeneratedHtml(parsed.html, fullDomain);
+      const htmlAudit = auditGeneratedHtml(parsed.html, job.fullDomain);
       if (!htmlAudit.allowed) {
-        res.status(403).json({
+        jobStore.updateJob(job.id, {
+          status: 'failed',
+          stage: 'Blocked by policy guard',
           error: formatSafetyBlockError(htmlAudit),
           blocked: true,
-          category: htmlAudit.category,
+          retryable: false,
+          completedAt: new Date().toISOString(),
         });
         return;
       }
@@ -1344,16 +1350,18 @@ Rules for every generated website:
       const now = new Date().toISOString();
       const revision: SiteRevisionRecord = {
         id: crypto.randomUUID(),
-        prompt: prompt?.trim() || `Uploaded ${attachments.length} attachment(s)`,
+        prompt: job.prompt.trim() || `Uploaded ${attachments.length} attachment(s)`,
         attachmentNames: attachments.map((a) => a.name),
         summary: parsed.summary || 'Generated website update.',
+        modelUsed: usedModel,
+        fallbackUsed,
         createdAt: now,
       };
 
       let savedSite: DomainSiteRecord;
-      const existingIdx = siteId
-        ? sites.findIndex((s) => s.id === siteId)
-        : -1;
+      const existingIdx = job.siteId
+        ? sites.findIndex((s) => s.id === job.siteId)
+        : sites.findIndex((s) => s.fullDomain.toLowerCase() === job.fullDomain.toLowerCase());
 
       if (existingIdx >= 0) {
         const existing = sites[existingIdx];
@@ -1365,9 +1373,9 @@ Rules for every generated website:
         }
         savedSite = {
           ...existing,
-          domainName: cleanName,
-          tld: cleanTld,
-          fullDomain,
+          domainName: job.domainName,
+          tld: job.tld,
+          fullDomain: job.fullDomain,
           title: parsed.title || existing.title,
           summary: parsed.summary || existing.summary,
           html: parsed.html,
@@ -1381,11 +1389,11 @@ Rules for every generated website:
         sites[existingIdx] = savedSite;
       } else {
         savedSite = {
-          id: siteId || crypto.randomUUID(),
-          domainName: cleanName,
-          tld: cleanTld,
-          fullDomain,
-          title: parsed.title || fullDomain,
+          id: job.siteId || crypto.randomUUID(),
+          domainName: job.domainName,
+          tld: job.tld,
+          fullDomain: job.fullDomain,
+          title: parsed.title || job.fullDomain,
           summary: parsed.summary || 'Custom AI website.',
           html: parsed.html,
           sections: parsed.sections || [],
@@ -1400,13 +1408,170 @@ Rules for every generated website:
       }
 
       writeSites(sites);
-      res.json({ domain: savedSite });
+      jobStore.updateJob(job.id, {
+        status: 'completed',
+        stage: 'Completed on server',
+        resultSiteId: savedSite.id,
+        usedModel,
+        fallbackUsed,
+        completedAt: now,
+      });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Website generation failed.';
-      console.error('Generation error:', error);
-      res.status(500).json({ error: message });
+      const friendly = extractFriendlyGeminiError(error);
+      console.error('Background build job error:', error);
+      jobStore.updateJob(job.id, {
+        status: 'failed',
+        stage: 'Failed',
+        error: friendly.message,
+        retryable: friendly.retryable,
+        completedAt: new Date().toISOString(),
+      });
+    } finally {
+      activeBackgroundJobIds.delete(job.id);
+    }
+  }
+
+  // Enqueue website generation directly on server so builds finish even if the user device shuts down
+  app.post('/api/generate', (req, res) => {
+    try {
+      const {
+        siteId,
+        prompt,
+        domainName,
+        tld,
+        currentHtml,
+        attachments = [],
+        geminiModel,
+        thinkingDepth,
+        enableSiteGeminiAi = false,
+      } = req.body as {
+        siteId?: string;
+        prompt?: string;
+        domainName?: string;
+        tld?: string;
+        currentHtml?: string;
+        attachments?: UploadedAttachmentRecord[];
+        geminiModel?: string;
+        thinkingDepth?: string;
+        enableSiteGeminiAi?: boolean;
+      };
+
+      if (!prompt?.trim() && attachments.length === 0) {
+        res.status(400).json({ error: 'Please enter a website prompt or attach a file, photo, or video.' });
+        return;
+      }
+
+      const selectedModel: SupportedGeminiModel =
+        geminiModel === 'gemini-3.1-flash-lite'
+          ? 'gemini-3.1-flash-lite'
+          : 'gemini-4-hydrogen';
+
+      const requestedThinkingDepth: 'LOW' | 'HIGH' | 'XHIGH' =
+        thinkingDepth === 'HIGH'
+          ? 'HIGH'
+          : thinkingDepth === 'XHIGH'
+            ? 'XHIGH'
+            : 'LOW';
+
+      const cleanName = sanitizeDomainName(domainName || 'mysite');
+      const cleanTld = sanitizeTld(tld || '.com');
+      const fullDomain = formatSubdomain(cleanName, cleanTld);
+
+      const currentSites = readSites();
+      const domainConflict = currentSites.find(
+        (s) => s.fullDomain.toLowerCase() === fullDomain.toLowerCase() && s.id !== siteId
+      );
+      if (domainConflict) {
+        res.status(409).json({
+          error: `${fullDomain} is not available — this domain is already in use by "${domainConflict.title}". Pick another domain or open that site to update it.`,
+          domainTaken: true,
+        });
+        return;
+      }
+
+      const attachmentSummary = attachments
+        .map((att) => `${att.kind}: ${att.name}`)
+        .join('\n');
+      const deterministicPrecheck = checkDeterministicSafety({
+        fullDomain,
+        prompt: [prompt?.trim(), attachmentSummary].filter(Boolean).join('\n'),
+      });
+      if (!deterministicPrecheck.allowed) {
+        res.status(403).json({
+          error: formatSafetyBlockError(deterministicPrecheck),
+          blocked: true,
+          category: deterministicPrecheck.category,
+        });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const job: BuildJobRecord = {
+        id: crypto.randomUUID(),
+        siteId,
+        domainName: cleanName,
+        tld: cleanTld,
+        fullDomain,
+        prompt: prompt?.trim() || '',
+        attachmentNames: attachments.map((a) => a.name),
+        attachmentIds: attachments.map((a) => a.id),
+        attachments,
+        geminiModel: selectedModel,
+        thinkingDepth: requestedThinkingDepth,
+        enableSiteGeminiAi: Boolean(enableSiteGeminiAi),
+        status: 'running',
+        stage: `Running ${fullDomain} on server...`,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      jobStore.createJob(job);
+      void executeBuildJobInBackground(job, currentHtml);
+
+      res.status(202).json({ job });
+    } catch (error) {
+      const friendly = extractFriendlyGeminiError(error);
+      console.error('Generation enqueue error:', error);
+      res.status(friendly.status).json({
+        error: friendly.message,
+        retryable: friendly.retryable,
+      });
     }
   });
+
+  // List server build jobs (allows device reconnection / post-shutdown recovery)
+  app.get('/api/jobs', (_req, res) => {
+    const jobs = jobStore.listJobs().map(({ attachments: _att, ...rest }) => rest);
+    res.json({ jobs });
+  });
+
+  // Poll single server build job status + finished site payload
+  app.get('/api/jobs/:id', (req, res) => {
+    const job = jobStore.getJob(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Build job not found.' });
+      return;
+    }
+    const { attachments: _att, ...safeJob } = job;
+    let domain: DomainSiteRecord | undefined;
+    if (job.status === 'completed' && job.resultSiteId) {
+      domain = readSites().find((s) => s.id === job.resultSiteId);
+    }
+    res.json({ job: safeJob, domain });
+  });
+
+  // Dismiss/remove a finished or failed job record
+  app.delete('/api/jobs/:id', (req, res) => {
+    jobStore.deleteJob(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // Resume any in-flight server jobs if the server restarted mid-build
+  for (const pendingJob of jobStore.listJobs()) {
+    if (pendingJob.status === 'running' || pendingJob.status === 'queued') {
+      void executeBuildJobInBackground(pendingJob);
+    }
+  }
 
   // --- Integration & Account Connection Routes (GitHub & itch.io) ---
   app.get('/api/integrations/status', (req, res) => {
@@ -2428,9 +2593,10 @@ Rules for every generated website:
         .filter(Boolean)
         .join('\n\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response, usedModel } = await generateContentWithFallback(ai, {
+        primaryModel: 'gemini-4-hydrogen',
         contents: promptWithContext,
+        thinkingDepth: 'MINIMAL',
         config: {
           safetySettings: STRICT_SAFETY_SETTINGS,
           systemInstruction: `${ACCOUNT_SAFETY_SYSTEM_POLICY}\n\nYou are the helpful, concise on-site AI assistant for "${site.title}" (${site.fullDomain}). Website summary: ${site.summary}. Main sections: ${site.sections.join(', ')}. Answer visitor questions accurately in 1-3 clear paragraphs based on the brand and domain context.`,
@@ -2448,10 +2614,13 @@ Rules for every generated website:
         return;
       }
 
-      res.json({ reply: (response.text ?? '').trim() });
+      res.json({ reply: (response.text ?? '').trim(), usedModel });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'AI assistant error.';
-      res.status(500).json({ error: msg });
+      const friendly = extractFriendlyGeminiError(error);
+      res.status(friendly.status).json({
+        error: friendly.message,
+        retryable: friendly.retryable,
+      });
     }
   });
 
@@ -2503,11 +2672,23 @@ Rules for every generated website:
     res.send(site.html);
   });
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  const httpServer = http.createServer(app);
+
   // Vite dev middleware vs static production serving
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+        allowedHosts: true,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2519,7 +2700,7 @@ Rules for every generated website:
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`DomainCraft server running on http://localhost:${PORT}`);
   });
 }

@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-sensitive Google account display profile stored under a user's public subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional Google profile avatar URL.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Private PII Google account metadata strictly accessible only to the owning user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "minLength": 3,
+          "maxLength": 320
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the Google account email is verified."
+        },
+        "providerId": {
+          "type": "string",
+          "description": "Authentication provider identifier.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account record was last updated."
+        },
+        "lastSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest Google Sign-In."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "emailVerified",
+        "providerId",
+        "createdAt",
+        "updatedAt",
+        "lastSignInAt"
+      ]
+    },
+    "UserSiteRecord": {
+      "title": "UserSiteRecord",
+      "description": "DomainCraft website and workspace state synced to the signed-in user's Google account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Site identifier matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this site record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainName": {
+          "type": "string",
+          "description": "Sanitized domain label without TLD.",
+          "minLength": 1,
+          "maxLength": 63,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "tld": {
+          "type": "string",
+          "description": "Domain extension such as .ai, .com, or .org.",
+          "minLength": 3,
+          "maxLength": 13,
+          "pattern": "^\\.[a-z0-9]{2,12}$"
+        },
+        "fullDomain": {
+          "type": "string",
+          "description": "Combined subdomain in {sitename}.aistudio{tld} format.",
+          "minLength": 12,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9-]+\\.aistudio\\.[a-z0-9]{2,12}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Generated site title.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short summary of the generated site.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "html": {
+          "type": "string",
+          "description": "Generated HTML document saved with the workspace chat.",
+          "minLength": 0,
+          "maxLength": 500000
+        },
+        "sections": {
+          "type": "array",
+          "description": "List of website section titles."
+        },
+        "palette": {
+          "type": "array",
+          "description": "List of website palette color codes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the site index record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the site index record was updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "domainName",
+        "tld",
+        "fullDomain",
+        "title",
+        "summary",
+        "html",
+        "sections",
+        "palette",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserChatMessage": {
+      "title": "UserChatMessage",
+      "description": "Individual prompt and AI build response turn belonging to a user's DomainCraft site chat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Revision / chat message ID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "siteId": {
+          "type": "string",
+          "description": "Parent site document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning Google user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "User prompt text for this build turn.",
+          "minLength": 0,
+          "maxLength": 20000
+        },
+        "summary": {
+          "type": "string",
+          "description": "Assistant build summary returned by Gemini.",
+          "minLength": 0,
+          "maxLength": 10000
+        },
+        "attachmentNames": {
+          "type": "array",
+          "description": "Names of uploaded files included in this prompt turn."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Gemini model identifier used for this turn.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "fallbackUsed": {
+          "type": "boolean",
+          "description": "Whether automatic model fallback occurred."
+        },
+        "createdAtIso": {
+          "type": "string",
+          "description": "ISO timestamp preserving chronological chat ordering.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chat turn was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chat turn was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "siteId",
+        "ownerId",
+        "prompt",
+        "summary",
+        "attachmentNames",
+        "modelUsed",
+        "fallbackUsed",
+        "createdAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/public/{docId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public display profile for a signed-in user (no PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Private PII Google account record restricted strictly to the owning user."
+    },
+    "/users/{userId}/sites/{siteId}": {
+      "schema": { "$ref": "#/entities/UserSiteRecord" },
+      "description": "Sites and full HTML/metadata created or synced while signed in with Google."
+    },
+    "/users/{userId}/sites/{siteId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/UserChatMessage" },
+      "description": "Complete AI Studio build chat history (prompts & AI responses) saved per Google account."
+    }
+  }
+}

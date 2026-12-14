@@ -22,6 +22,8 @@ export interface SiteRevision {
   prompt: string;
   attachmentNames: string[];
   summary: string;
+  modelUsed?: string;
+  fallbackUsed?: boolean;
   createdAt: string;
 }
 
@@ -136,4 +138,31 @@ export interface SiteServerState {
   lastVisitedAt?: string;
   submissions: SiteSubmissionRecord[];
   collections: Record<string, SiteCollectionItem[]>;
+}
+
+export type BuildJobStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface BuildJob {
+  id: string;
+  siteId?: string;
+  domainName: string;
+  tld: string;
+  fullDomain: string;
+  prompt: string;
+  attachmentNames: string[];
+  attachmentIds: string[];
+  geminiModel: GeminiModelId;
+  thinkingDepth: GeminiThinkingDepth;
+  enableSiteGeminiAi: boolean;
+  status: BuildJobStatus;
+  stage: string;
+  usedModel?: string;
+  fallbackUsed?: boolean;
+  resultSiteId?: string;
+  error?: string;
+  blocked?: boolean;
+  retryable?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
 }
